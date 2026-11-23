@@ -36,6 +36,9 @@ class Template
     private $no_rights_replacement = "[NO RIGHTS]";  // rights value 0
     private $logical_operators = array("eq", "ne", "neq", "gt", "lt", "ge", "gte", "lte", "le", "not", "or", "and");
     private $formatting_operators = array("|date_format:''");  // used to provide date formatting via Smarty
+    private array $rawCheckboxData = [];
+    private array $eventIdsByLabel = [];
+    private string $currentRecordId = '';
 
     /**
      * Class constructor.
@@ -233,6 +236,79 @@ class Template
     }
 
     /**
+     * Get raw checkbox states for the current record/event/instance.
+     *
+     * @return array<string|int, string>
+     */
+    private function getRawCheckboxStates(
+        array $eventData,
+        string $fieldName,
+        string $combinedValue
+    ): array {
+        global $Proj;
+
+        // Preserve existing behavior for empty or non-designated fields
+        if ($combinedValue === '') {
+            return [];
+        }
+
+        $recordId = $this->currentRecordId;
+
+        // Resolve event using the same labels as fillTemplate().
+        $eventId = REDCap::isLongitudinal()
+            ? ($this->eventIdsByLabel[
+                (string) ($eventData['redcap_event_name'] ?? '')
+            ] ?? null)
+            : $Proj->firstEventId;
+
+        if ($eventId === null) {
+            throw new \RuntimeException(
+                'CTE checkbox processing: unable to resolve event.'
+            );
+        }
+
+        $instance = (string) (
+            $eventData['redcap_repeat_instance'] ?? ''
+        );
+
+        if ($instance !== '') {
+            if (!ctype_digit($instance) || (int) $instance < 1) {
+                throw new \RuntimeException(
+                    'CTE checkbox processing: invalid repeat instance.'
+                );
+            }
+
+            // Repeating events use an empty instrument key.
+            // Repeating instruments use their unique form name.
+            $instrument = $Proj->isRepeatingEvent((int) $eventId)
+                ? ''
+                : (string) (
+                    $this->dictionary[$fieldName]['form_name'] ?? ''
+                );
+
+            $states = $this->rawCheckboxData[$recordId]
+                ['repeat_instances']
+                [(int) $eventId]
+                [$instrument]
+                [(int) $instance]
+                [$fieldName] ?? null;
+
+        } else {
+            $states = $this->rawCheckboxData[$recordId]
+                [(int) $eventId]
+                [$fieldName] ?? null;
+        }
+
+        if (!is_array($states)) {
+            throw new \RuntimeException(
+                "CTE checkbox processing: missing raw states for {$fieldName}."
+            );
+        }
+
+        return $states;
+    }
+
+    /**
      * Parses event data into an assosiative array that will be used by Smarty to fill templates 
      * with data.
      * 
@@ -304,22 +380,34 @@ class Template
 
                     } else {  // full rights, so treat this data normally
 
-                        $all_choices = explode("|", $this->dictionary[$field_name]["select_choices_or_calculations"]);
-                        $all_choices = array_map(function ($v) {
-                            $v = strip_tags($v);
-                            $first_comma = strpos($v, ",");
-                            return trim(substr($v, $first_comma + 1));
-                        }, $all_choices);
+                        $checkboxStates = $this->getRawCheckboxStates(
+                            $event_data,
+                            $field_name,
+                            $value
+                        );
+                       
+                        $choices = explode(
+                            '|',
+                            $this->dictionary[$field_name]['select_choices_or_calculations']
+                        );
 
-                        foreach($all_choices as $choice)
-                        {
-                            if (strpos($value, $choice) !== FALSE)
-                            {
-                                $event_fields_and_vals[$field_name][] = $choice;
+                        foreach ($choices as $definition) {
+                            $definition = strip_tags($definition);
+
+                            $parts = explode(',', $definition, 2);
+
+                            if (count($parts) !== 2) {
+                                continue;
+                            }
+
+                            $code = trim($parts[0]);
+                            $label = trim($parts[1]);
+
+                            if ((string) ($checkboxStates[$code] ?? '0') === '1') {
+                                $event_fields_and_vals[$field_name][] = $label;
                             }
                         }
-
-                        $event_fields_and_vals[$field_name]["allValues"] = implode(", ", explode(",", $value));
+                        $event_fields_and_vals[$field_name]['allValues'] = implode(', ', explode(',', $value));
 
                     }  // end else
 
@@ -1251,6 +1339,8 @@ class Template
      */
     public function fillTemplate($template_name, $record)
     {
+        $this->currentRecordId = (string) $record;
+
         $filled_template = "";
 
         $user = strtolower(USERID);
@@ -1259,6 +1349,35 @@ class Template
         $template = REDCap::getData("json", $record, null, null, null, TRUE, FALSE, TRUE, null, TRUE);
 
         $json = json_decode($template, true);
+
+        $this->rawCheckboxData = [];
+        $this->eventIdsByLabel = [];
+        $checkboxFields = [];
+
+        foreach ($this->dictionary as $fieldName => $metadata) {
+            if (($metadata['field_type'] ?? null) === 'checkbox') {
+                $checkboxFields[] = $fieldName;
+            }
+        }
+
+        if ($checkboxFields !== []) {
+            $rawData = REDCap::getData([
+                'return_format' => 'array',
+                'records' => [$record],
+                'fields' => array_merge(
+                    [REDCap::getRecordIdField()],
+                    $checkboxFields
+                ),
+            ]);
+
+            if (!is_array($rawData)) {
+                throw new \RuntimeException(
+                    'CTE checkbox processing: invalid REDCap data export.'
+                );
+            }
+
+            $this->rawCheckboxData = $rawData;
+        }
 
         $repeatable_instruments_parsed = array();
 
@@ -1274,6 +1393,10 @@ class Template
             {
                 $events[$event_labels[$i]] = $event_ids[$i];
             }
+
+            $this->eventIdsByLabel = array_flip(
+                REDCap::getEventNames(false, true)
+            );
 
             $first_event = $event_ids[0];
 
