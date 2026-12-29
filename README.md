@@ -81,6 +81,11 @@ WARNING: This will overwrite any existing document stored in the selected field.
 If a trigger condition depends on a field that is updated during the workflow, @SETVALUE may be useful to reset that field and prevent the trigger from continuing to evaluate as true on later saves.
 
 ##  Changelog
+* v4.2.3
+  * fix: use REDCap checkbox states to prevent incorrect selections when choice labels overlap
+  * security: upgrade vulnerable dependencies
+    * masterminds/html5 (2.11.0 => 2.15.1)
+    * smarty/smarty (v5.8.4 => v5.9.5)
 * v4.2.2
   * feat: improve template validation error reporting with surrounding line context
   * fix: normalize Custom Record Labels containing HTML for record selection dropdowns
